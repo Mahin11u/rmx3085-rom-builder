@@ -1,0 +1,72 @@
+name: Build LineageOS 20 for RMX3085
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Free Up Runner Disk Space
+        uses: AdityaGarg8/remove-unwanted-software@v5
+        with:
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-swapfile: 'true'
+
+      - name: Install Build Tools and Swap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev libelf-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3-is-python
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          mkdir -p /mnt/rom
+          sudo chown -R $USER:$USER /mnt/rom
+
+      - name: Sync LineageOS 20 and RMX3085 Trees
+        working-directory: /mnt/rom
+        run: |
+          git config --global user.name "BeginnerBuilder"
+          git config --global user.email "builder@example.com"
+          repo init -u https://github.com/LineageOS/android.git -b lineage-20.0 --git-lfs --depth=1
+
+          mkdir -p .repo/local_manifests
+          cat << 'EOF' > .repo/local_manifests/roomservice.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <project name="OskarKarpinski/android_device_realme_nashc" path="device/realme/nashc" remote="github" revision="lineage-20.0" />
+            <project name="nashc-dev/android_kernel_realme_nashc" path="kernel/realme/nashc" remote="github" revision="lineage-20.0" />
+            <project name="nashc-dev/android_hardware_oplus" path="hardware/oplus" remote="github" revision="lineage-20.0" />
+            <project name="nashc-dev/android_hardware_mediatek" path="hardware/mediatek" remote="github" revision="lineage-20" />
+            <project name="nashc-dev/android_device_mediatek_sepolicy_vndr" path="device/mediatek/sepolicy_vndr" remote="github" revision="lineage-20.0" />
+          </manifest>
+          EOF
+
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+          # Clone vendor tree into vendor/realme/nashc (adjust -b if its branch differs)
+          git clone --depth=1 https://github.com/pradeepdhibar/android_vendor_realme_nashc.git vendor/realme/nashc
+
+          # Remove .git metadata to save disk space on the GitHub runner
+          rm -rf .repo
+
+      - name: Compile LineageOS 20
+        working-directory: /mnt/rom
+        run: |
+          source build/envsetup.sh
+          lunch lineage_nashc-userdebug
+          mka bacon -j$(nproc --all)
+
+      - name: Upload ROM ZIP
+        working-directory: /mnt/rom
+        run: |
+          ZIP_FILE=$(ls out/target/product/nashc/*.zip | grep -v ota | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "No flashable ZIP found in out/target/product/nashc/"
+            exit 1
+          fi
+          curl -T "$ZIP_FILE" https://pixeldrain.com/api/file/
